@@ -14,6 +14,11 @@ import GroupsOutlinedIcon from '@mui/icons-material/GroupsOutlined';
 import ScheduleIcon from '@mui/icons-material/Schedule';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import DeleteForeverIcon from '@mui/icons-material/DeleteForever';
+import SendIcon from '@mui/icons-material/Send';
+import UndoIcon from '@mui/icons-material/Undo';
+import PlayArrowIcon from '@mui/icons-material/PlayArrow';
+import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
+import MessageOutlinedIcon from '@mui/icons-material/MessageOutlined';
 import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
 
@@ -23,8 +28,10 @@ import { EmptyState } from '@/components/EmptyState';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DangerConfirmDialog } from '@/components/DangerConfirmDialog';
 import { apiClient } from '@/services/apiClient';
+import { adminNotificationService, AdminNotificationItem } from '../services/adminNotification.service';
+import { SendNotificationModal } from '../components/SendNotificationModal';
 
-type Kind = 'CAMPAIGN' | 'SMTP_SOS' | 'ADVISORY';
+type Kind = 'IN_APP' | 'CAMPAIGN' | 'SMTP_SOS' | 'ADVISORY';
 type Filter = 'ALL' | Kind;
 
 interface Dispatch {
@@ -34,13 +41,18 @@ interface Dispatch {
   subtitle?: string;
   message?: string;
   recipients: number;
+  readCount?: number;
+  acknowledgedCount?: number;
+  displayMode?: string;
   contacts: any[];
   location?: string | null;
   createdAt?: string | null;
   status?: string;
+  rawAdminNotif?: AdminNotificationItem;
 }
 
 const KIND: Record<Kind, { label: string; color: string; grad: string; icon: React.ReactElement }> = {
+  IN_APP: { label: 'In-App Message', color: '#0EA5E9', grad: 'linear-gradient(135deg,#0EA5E9,#6366F1)', icon: <MessageOutlinedIcon /> },
   CAMPAIGN: { label: 'Campaign', color: '#7C3AED', grad: 'linear-gradient(135deg,#7C3AED,#6366F1)', icon: <CampaignIcon /> },
   SMTP_SOS: { label: 'Emergency SOS', color: '#EF4444', grad: 'linear-gradient(135deg,#EF4444,#F97316)', icon: <MarkEmailReadIcon /> },
   ADVISORY: { label: 'Travel advisory', color: '#F59E0B', grad: 'linear-gradient(135deg,#F59E0B,#FBBF24)', icon: <WarningAmberIcon /> },
@@ -78,11 +90,14 @@ export const NotificationsPage: React.FC = () => {
   const { enqueueSnackbar } = useSnackbar();
   const [deleteDialogItem, setDeleteDialogItem] = useState<Dispatch | null>(null);
   const [clearAllOpen, setClearAllOpen] = useState(false);
+  const [sendModalOpen, setSendModalOpen] = useState(false);
 
   const handleDeleteItem = async () => {
     if (!deleteDialogItem) return;
     try {
-      if (deleteDialogItem.kind === 'SMTP_SOS') {
+      if (deleteDialogItem.kind === 'IN_APP') {
+        await adminNotificationService.delete(deleteDialogItem.id);
+      } else if (deleteDialogItem.kind === 'SMTP_SOS') {
         await apiClient.delete(`/emergency/panic-events/${deleteDialogItem.id}`);
       } else {
         await apiClient.delete(`/intelligence/notifications/${deleteDialogItem.id}`);
@@ -92,6 +107,26 @@ export const NotificationsPage: React.FC = () => {
       setDeleteDialogItem(null);
     } catch (e: any) {
       enqueueSnackbar(e?.response?.data?.message || 'Failed to delete dispatch log', { variant: 'error' });
+    }
+  };
+
+  const handleRecallInApp = async (id: string) => {
+    try {
+      await adminNotificationService.recall(id);
+      enqueueSnackbar('Notification recalled from users’ inboxes.', { variant: 'info' });
+      load();
+    } catch (e: any) {
+      enqueueSnackbar(e?.response?.data?.error || 'Failed to recall notification', { variant: 'error' });
+    }
+  };
+
+  const handleSendScheduledNow = async (id: string) => {
+    try {
+      const sent = await adminNotificationService.sendNow(id);
+      enqueueSnackbar(`Sent immediately to ${sent.deliveredCount} user(s).`, { variant: 'success' });
+      load();
+    } catch (e: any) {
+      enqueueSnackbar(e?.response?.data?.error || 'Failed to send notification', { variant: 'error' });
     }
   };
 
@@ -109,14 +144,45 @@ export const NotificationsPage: React.FC = () => {
     }
   };
 
+  const formatTargetSummary = (n: AdminNotificationItem) => {
+    if (n.targetType === 'ALL') return 'All users';
+    if (n.targetType === 'USERS') return `${n.targetUserIds?.length || 0} specific user(s)`;
+    const parts: string[] = [];
+    if (n.segmentFilters?.countries?.length) parts.push(`Country: ${n.segmentFilters.countries.join(', ')}`);
+    if (n.segmentFilters?.currentLocations?.length) parts.push(`Located in: ${n.segmentFilters.currentLocations.join(', ')}`);
+    if (n.segmentFilters?.subscriptionPlans?.length) parts.push(`Plan: ${n.segmentFilters.subscriptionPlans.join(', ')}`);
+    return parts.length ? parts.join(' · ') : 'Filtered segment';
+  };
+
   const load = useCallback(() => {
     setLoading(true);
     Promise.allSettled([
+      adminNotificationService.list(),
       apiClient.get('/emergency/panic-events'),
       apiClient.get('/alerts/all'),
       apiClient.get('/admin/campaigns'),
     ])
-      .then(([panicRes, alertsRes, campaignsRes]) => {
+      .then(([inAppRes, panicRes, alertsRes, campaignsRes]) => {
+        const inApp: Dispatch[] =
+          inAppRes.status === 'fulfilled' && Array.isArray(inAppRes.value)
+            ? inAppRes.value.map((n) => ({
+                id: n.id,
+                kind: 'IN_APP' as Kind,
+                title: n.title,
+                subtitle: `${n.category.replace(/_/g, ' ')} · ${n.priority} · ${n.displayMode === 'MODAL' ? 'Popup Modal' : n.displayMode === 'BANNER' ? 'Top Banner' : 'Notification Bell'}`,
+                message: n.message,
+                recipients: n.status === 'SENT' ? n.deliveredCount : n.targetCount,
+                readCount: n.readCount,
+                acknowledgedCount: n.acknowledgedCount,
+                displayMode: n.displayMode,
+                contacts: [],
+                location: formatTargetSummary(n),
+                createdAt: n.sentAt || n.scheduledAt || n.createdAt,
+                status: n.status,
+                rawAdminNotif: n,
+              }))
+            : [];
+
         const sos: Dispatch[] =
           panicRes.status === 'fulfilled' && Array.isArray(panicRes.value.data)
             ? panicRes.value.data.map((ev: any) => ({
@@ -164,7 +230,7 @@ export const NotificationsPage: React.FC = () => {
             : [];
 
         setItems(
-          [...sos, ...campaigns, ...advisories].sort(
+          [...inApp, ...sos, ...campaigns, ...advisories].sort(
             (a, b) => (b.createdAt ? new Date(b.createdAt).getTime() : 0) - (a.createdAt ? new Date(a.createdAt).getTime() : 0)
           )
         );
@@ -175,10 +241,11 @@ export const NotificationsPage: React.FC = () => {
   useEffect(() => { load(); }, [load]);
 
   const count = (k: Kind) => items.filter((i) => i.kind === k).length;
-  const delivered = items.filter((i) => i.kind === 'CAMPAIGN').reduce((n, i) => n + i.recipients, 0);
+  const delivered = items.filter((i) => i.kind === 'CAMPAIGN' || i.kind === 'IN_APP').reduce((n, i) => n + i.recipients, 0);
 
   const kpis = [
     { label: 'All notifications', value: items.length, color: '#6366F1', icon: <NotificationsActiveIcon />, f: 'ALL' as Filter },
+    { label: 'In-App Messages', value: count('IN_APP'), color: KIND.IN_APP.color, icon: KIND.IN_APP.icon, f: 'IN_APP' as Filter },
     { label: 'Campaigns', value: count('CAMPAIGN'), color: KIND.CAMPAIGN.color, icon: KIND.CAMPAIGN.icon, f: 'CAMPAIGN' as Filter },
     { label: 'Emergency SOS', value: count('SMTP_SOS'), color: KIND.SMTP_SOS.color, icon: KIND.SMTP_SOS.icon, f: 'SMTP_SOS' as Filter },
     { label: 'Advisories', value: count('ADVISORY'), color: KIND.ADVISORY.color, icon: KIND.ADVISORY.icon, f: 'ADVISORY' as Filter },
@@ -199,10 +266,18 @@ export const NotificationsPage: React.FC = () => {
     <Box>
       <PageHeader
         title="Notification Center"
-        subtitle="Campaign broadcasts, emergency SOS dispatches and travel advisories in one timeline."
+        subtitle="Send targeted in-app messages, view campaign broadcasts, emergency SOS dispatches and travel advisories."
         breadcrumbs={[{ label: 'Notification Center' }]}
         action={
           <Stack direction="row" spacing={1.5}>
+            <Button
+              variant="contained"
+              startIcon={<SendIcon />}
+              onClick={() => setSendModalOpen(true)}
+              sx={{ fontWeight: 700, background: 'linear-gradient(135deg,#6366F1,#8B5CF6)' }}
+            >
+              Send In-App Message
+            </Button>
             <Button variant="outlined" startIcon={<CampaignIcon />} onClick={() => navigate('/campaigns')} sx={{ fontWeight: 700 }}>Open campaigns</Button>
             <Button variant="outlined" startIcon={<RefreshIcon />} onClick={load} disabled={loading} sx={{ fontWeight: 700 }}>Refresh</Button>
             <Button variant="contained" color="error" startIcon={<DeleteForeverIcon />} onClick={() => setClearAllOpen(true)} disabled={items.length === 0} sx={{ fontWeight: 700 }}>Purge All Logs</Button>
@@ -210,7 +285,7 @@ export const NotificationsPage: React.FC = () => {
         }
       />
 
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(4, 1fr)' }, gap: 2, mb: 3 }}>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(5, 1fr)' }, gap: 2, mb: 3 }}>
         {kpis.map((k, i) => {
           const on = filter === k.f && k.f !== 'ALL';
           return (
@@ -245,6 +320,7 @@ export const NotificationsPage: React.FC = () => {
           />
           <ToggleButtonGroup size="small" exclusive value={filter} onChange={(_e: React.MouseEvent<HTMLElement>, v: Filter | null) => v && setFilter(v)} color="primary">
             <ToggleButton value="ALL" sx={{ px: 2, fontWeight: 700 }}>All</ToggleButton>
+            <ToggleButton value="IN_APP" sx={{ px: 2, fontWeight: 700 }}>In-App</ToggleButton>
             <ToggleButton value="CAMPAIGN" sx={{ px: 2, fontWeight: 700 }}>Campaigns</ToggleButton>
             <ToggleButton value="SMTP_SOS" sx={{ px: 2, fontWeight: 700 }}>SOS</ToggleButton>
             <ToggleButton value="ADVISORY" sx={{ px: 2, fontWeight: 700 }}>Advisories</ToggleButton>
@@ -289,9 +365,31 @@ export const NotificationsPage: React.FC = () => {
                             </Box>
                             <Chip
                               size="small"
-                              label={n.kind === 'CAMPAIGN' ? `${k.label}${n.status ? ` · ${n.status}` : ''}` : k.label}
+                              label={(n.kind === 'CAMPAIGN' || n.kind === 'IN_APP') ? `${k.label}${n.status ? ` · ${n.status}` : ''}` : k.label}
                               sx={{ flexShrink: 0, height: 24, fontWeight: 800, fontSize: '0.68rem', color: k.color, bgcolor: `${k.color}1f`, border: `1px solid ${k.color}55` }}
                             />
+                            {n.kind === 'IN_APP' && (n.status === 'DRAFT' || n.status === 'SCHEDULED') && (
+                              <Tooltip title="Send Now">
+                                <IconButton
+                                  size="small"
+                                  color="primary"
+                                  onClick={(e) => { e.stopPropagation(); handleSendScheduledNow(n.id); }}
+                                >
+                                  <PlayArrowIcon fontSize="small" />
+                                </IconButton>
+                              </Tooltip>
+                            )}
+                            {n.kind === 'IN_APP' && n.status === 'SENT' && (
+                              <Tooltip title="Recall from Users' Inboxes">
+                                <IconButton
+                                  size="small"
+                                  color="warning"
+                                  onClick={(e) => { e.stopPropagation(); handleRecallInApp(n.id); }}
+                                >
+                                  <UndoIcon fontSize="small" />
+                                </IconButton>
+                              </Tooltip>
+                            )}
                             <Tooltip title="Delete Log">
                               <IconButton
                                 size="small"
@@ -311,7 +409,15 @@ export const NotificationsPage: React.FC = () => {
                               <Stack direction="row" spacing={0.5} alignItems="center"><PlaceOutlinedIcon sx={{ fontSize: 15 }} /><Typography variant="caption" sx={{ fontWeight: 600 }}>{n.location}</Typography></Stack>
                             )}
                             {n.recipients > 0 && (
-                              <Stack direction="row" spacing={0.5} alignItems="center"><GroupsOutlinedIcon sx={{ fontSize: 15 }} /><Typography variant="caption" sx={{ fontWeight: 600 }}>{n.recipients.toLocaleString()} {n.kind === 'SMTP_SOS' ? 'email(s) delivered' : 'delivered'}</Typography></Stack>
+                              <Stack direction="row" spacing={0.5} alignItems="center"><GroupsOutlinedIcon sx={{ fontSize: 15 }} /><Typography variant="caption" sx={{ fontWeight: 600 }}>{n.recipients.toLocaleString()} {n.kind === 'SMTP_SOS' ? 'email(s) delivered' : n.status === 'SCHEDULED' || n.status === 'DRAFT' ? 'targeted' : 'delivered'}</Typography></Stack>
+                            )}
+                            {n.kind === 'IN_APP' && n.status === 'SENT' && (
+                              <Stack direction="row" spacing={0.5} alignItems="center">
+                                <VisibilityOutlinedIcon sx={{ fontSize: 15 }} />
+                                <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                                  {(n.readCount ?? 0).toLocaleString()} read ({n.recipients > 0 ? Math.round(((n.readCount ?? 0) / n.recipients) * 100) : 0}%)
+                                </Typography>
+                              </Stack>
                             )}
                             {n.createdAt && (
                               <Stack direction="row" spacing={0.5} alignItems="center" title={new Date(n.createdAt).toLocaleString()}><ScheduleIcon sx={{ fontSize: 15 }} /><Typography variant="caption" sx={{ fontWeight: 600 }}>{timeAgo(n.createdAt)}</Typography></Stack>
@@ -332,6 +438,13 @@ export const NotificationsPage: React.FC = () => {
           </Stack>
         )}
       </GlassCard>
+
+      {/* Send In-App Notification Composer */}
+      <SendNotificationModal
+        open={sendModalOpen}
+        onClose={() => setSendModalOpen(false)}
+        onSent={load}
+      />
 
       {/* Delete Single Confirm */}
       <ConfirmDialog

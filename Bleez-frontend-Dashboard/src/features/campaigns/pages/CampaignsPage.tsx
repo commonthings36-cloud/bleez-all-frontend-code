@@ -66,6 +66,11 @@ import {
   Close,
   ContentCopy,
   Send,
+  Edit,
+  Image as ImageIcon,
+  Videocam,
+  Link as LinkIcon,
+  OpenInNew,
 } from '@mui/icons-material';
 import { enqueueSnackbar } from 'notistack';
 import { GlassCard } from '@/components/GlassCard';
@@ -439,15 +444,15 @@ export const CampaignsPage: React.FC = () => {
     }
   };
 
-  // New Campaign Form State (15-step creation wizard dialog)
-  const [openCreateDialog, setOpenCreateDialog] = useState(false);
-  const [newCampaign, setNewCampaign] = useState<Partial<Campaign>>({
+  const createDefaultCampaignDraft = (): Partial<Campaign> => ({
     name: '',
     paradigm: 'DYNAMIC',
     audienceScope: 'MASS_SEGMENT_AUDIENCE',
     objective: 'DESTINATION_PROMOTION',
     priority: 8,
+    targetUserId: '',
     targetUserIds: [],
+    targetCorporateAccountId: '',
     audienceRule: {
       operator: 'AND',
       conditions: [
@@ -460,11 +465,135 @@ export const CampaignsPage: React.FC = () => {
         placement: 'HOME_HERO',
         title: '',
         subtitle: '',
+        imageUrl: '',
+        videoUrl: '',
+        mediaType: 'NONE',
         ctaText: 'Explore Now',
         ctaLink: '/itinerary/create',
+        externalUrl: '',
+        couponCode: '',
       },
     },
   });
+
+  // Create / Edit Campaign Dialog State
+  const [openCreateDialog, setOpenCreateDialog] = useState(false);
+  const [editingCampaignId, setEditingCampaignId] = useState<string | null>(null);
+  const [savingCampaign, setSavingCampaign] = useState(false);
+  const [uploadingMediaType, setUploadingMediaType] = useState<'IMAGE' | 'VIDEO' | null>(null);
+  const [newCampaign, setNewCampaign] = useState<Partial<Campaign>>(createDefaultCampaignDraft);
+
+  const computeMediaType = (imageUrl?: string, videoUrl?: string): 'IMAGE' | 'VIDEO' | 'BOTH' | 'NONE' => {
+    const hasImg = Boolean(imageUrl && imageUrl.trim());
+    const hasVid = Boolean(videoUrl && videoUrl.trim());
+    if (hasImg && hasVid) return 'BOTH';
+    if (hasVid) return 'VIDEO';
+    if (hasImg) return 'IMAGE';
+    return 'NONE';
+  };
+
+  const updateWebContent = (patch: Partial<NonNullable<NonNullable<Campaign['content']>['web']>>) => {
+    setNewCampaign((prev) => {
+      const currentWeb = prev.content?.web || { placement: 'HOME_HERO', title: '' };
+      const nextWeb = { ...currentWeb, ...patch };
+      nextWeb.mediaType = computeMediaType(nextWeb.imageUrl, nextWeb.videoUrl);
+      return {
+        ...prev,
+        content: {
+          ...prev.content,
+          web: nextWeb,
+        },
+      };
+    });
+  };
+
+  const handleMediaFileUpload = async (event: React.ChangeEvent<HTMLInputElement>, expectedType: 'IMAGE' | 'VIDEO') => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    const maxMb = expectedType === 'VIDEO' ? 50 : 10;
+    if (file.size > maxMb * 1024 * 1024) {
+      enqueueSnackbar(`${expectedType === 'VIDEO' ? 'Video' : 'Image'} exceeds ${maxMb} MB limit.`, { variant: 'error' });
+      return;
+    }
+
+    setUploadingMediaType(expectedType);
+    try {
+      const uploaded = await campaignService.uploadCampaignMedia(file);
+      if (expectedType === 'VIDEO') {
+        updateWebContent({ videoUrl: uploaded.url });
+      } else {
+        updateWebContent({ imageUrl: uploaded.url });
+      }
+      enqueueSnackbar(`${expectedType === 'VIDEO' ? 'Video' : 'Image'} uploaded successfully!`, { variant: 'success' });
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || `Failed to upload ${expectedType.toLowerCase()}.`, { variant: 'error' });
+    } finally {
+      setUploadingMediaType(null);
+    }
+  };
+
+  const handleOpenCreateDialog = () => {
+    setEditingCampaignId(null);
+    setNewCampaign(createDefaultCampaignDraft());
+    setSelectedUsers([]);
+    setCsvUploadInfo(null);
+    setOpenCreateDialog(true);
+  };
+
+  const handleOpenEditDialog = (campaign: Campaign) => {
+    const web = campaign.content?.web;
+    const mobile = campaign.content?.mobile;
+    const resolvedImageUrl = web?.imageUrl || mobile?.imageUrl || '';
+    const resolvedVideoUrl = web?.videoUrl || mobile?.videoUrl || '';
+    const resolvedExternalUrl = web?.externalUrl || mobile?.externalUrl || '';
+
+    setEditingCampaignId(campaign.id);
+    setNewCampaign({
+      name: campaign.name || '',
+      paradigm: campaign.paradigm || 'DYNAMIC',
+      audienceScope: campaign.audienceScope || 'MASS_SEGMENT_AUDIENCE',
+      type: campaign.type,
+      objective: campaign.objective || 'DESTINATION_PROMOTION',
+      priority: campaign.priority ?? 8,
+      targetUserId: campaign.targetUserId || '',
+      targetUserIds: campaign.targetUserIds ? [...campaign.targetUserIds] : [],
+      targetCorporateAccountId: campaign.targetCorporateAccountId || '',
+      audienceRule: campaign.audienceRule
+        ? {
+            operator: campaign.audienceRule.operator || 'AND',
+            conditions: campaign.audienceRule.conditions ? campaign.audienceRule.conditions.map((cond) => ({ ...cond })) : [],
+          }
+        : { operator: 'AND', conditions: [] },
+      content: {
+        ...campaign.content,
+        web: {
+          placement: web?.placement || mobile?.placement || 'HOME_HERO',
+          title: web?.title || mobile?.title || '',
+          subtitle: web?.subtitle || mobile?.subtitle || '',
+          description: web?.description || mobile?.description || '',
+          imageUrl: resolvedImageUrl,
+          videoUrl: resolvedVideoUrl,
+          mediaType: computeMediaType(resolvedImageUrl, resolvedVideoUrl),
+          ctaText: web?.ctaText || mobile?.ctaText || 'Explore Now',
+          ctaLink: web?.ctaLink || mobile?.ctaLink || '/itinerary/create',
+          externalUrl: resolvedExternalUrl,
+          couponCode: web?.couponCode || mobile?.couponCode || '',
+        },
+      },
+      schedule: campaign.schedule ? { ...campaign.schedule } : undefined,
+      frequencyLimits: campaign.frequencyLimits ? { ...campaign.frequencyLimits } : undefined,
+    });
+    setSelectedUsers([]);
+    setCsvUploadInfo(null);
+    setOpenCreateDialog(true);
+  };
+
+  const handleCloseCampaignDialog = () => {
+    setOpenCreateDialog(false);
+    setEditingCampaignId(null);
+  };
 
   // User search & audience targeting states
   const [userSearchResults, setUserSearchResults] = useState<UserSearchResult[]>([]);
@@ -641,14 +770,53 @@ export const CampaignsPage: React.FC = () => {
     fetchData();
   }, []);
 
-  const handleCreateCampaign = async () => {
+  const handleSaveCampaign = async () => {
+    if (!newCampaign.name?.trim() || uploadingMediaType !== null) return;
+    setSavingCampaign(true);
     try {
-      await campaignService.createCampaign(newCampaign);
-      enqueueSnackbar('Campaign draft created successfully!', { variant: 'success' });
-      setOpenCreateDialog(false);
-      fetchData();
+      const webContent = newCampaign.content?.web;
+      const payload: Partial<Campaign> = {
+        ...newCampaign,
+        content: webContent
+          ? {
+              ...newCampaign.content,
+              web: {
+                ...webContent,
+                mediaType: computeMediaType(webContent.imageUrl, webContent.videoUrl),
+              },
+              mobile: {
+                ...newCampaign.content?.mobile,
+                placement: newCampaign.content?.mobile?.placement || 'MOBILE_CARD',
+                title: webContent.title || '',
+                subtitle: webContent.subtitle || '',
+                description: webContent.description || webContent.subtitle || '',
+                imageUrl: webContent.imageUrl || '',
+                videoUrl: webContent.videoUrl || '',
+                mediaType: computeMediaType(webContent.imageUrl, webContent.videoUrl),
+                ctaText: webContent.ctaText || 'Explore Now',
+                ctaLink: webContent.ctaLink || webContent.externalUrl || '/itinerary/create',
+                externalUrl: webContent.externalUrl || '',
+                couponCode: webContent.couponCode || '',
+              },
+            }
+          : newCampaign.content,
+      };
+
+      if (editingCampaignId) {
+        const saved = await campaignService.updateCampaign(editingCampaignId, payload);
+        setCampaigns((prev) => prev.map((c) => (c.id === saved.id ? { ...c, ...saved } : c)));
+        enqueueSnackbar('Campaign updated successfully!', { variant: 'success' });
+      } else {
+        await campaignService.createCampaign(payload);
+        enqueueSnackbar('Campaign draft created successfully!', { variant: 'success' });
+      }
+      handleCloseCampaignDialog();
+      await fetchData();
     } catch (err: any) {
-      enqueueSnackbar('Failed to create campaign draft.', { variant: 'error' });
+      const msg = err?.response?.data?.message || (editingCampaignId ? 'Failed to update campaign.' : 'Failed to create campaign draft.');
+      enqueueSnackbar(msg, { variant: 'error' });
+    } finally {
+      setSavingCampaign(false);
     }
   };
 
@@ -797,7 +965,7 @@ export const CampaignsPage: React.FC = () => {
         action={
           <Stack direction="row" spacing={1.5}>
             <Button variant="outlined" startIcon={<Refresh />} onClick={fetchData} disabled={loading}>Refresh</Button>
-            <Button variant="contained" startIcon={<Add />} onClick={() => setOpenCreateDialog(true)} sx={{ fontWeight: 800 }}>Create Campaign</Button>
+            <Button variant="contained" startIcon={<Add />} onClick={handleOpenCreateDialog} sx={{ fontWeight: 800 }}>Create Campaign</Button>
             <Button
               variant="contained"
               color="error"
@@ -905,7 +1073,7 @@ export const CampaignsPage: React.FC = () => {
                 title={campaigns.length ? 'No campaigns match your filters' : 'No campaigns yet'}
                 description={campaigns.length ? 'Try clearing the search or the stage filter.' : 'Create your first campaign to start engaging travelers.'}
                 actionLabel={campaigns.length ? undefined : 'Create Campaign'}
-                onAction={campaigns.length ? undefined : () => setOpenCreateDialog(true)}
+                onAction={campaigns.length ? undefined : handleOpenCreateDialog}
               />
             ) : (
               <Box sx={{ display: 'grid', gap: 2.5, gridTemplateColumns: { xs: '1fr', md: 'repeat(2, 1fr)', xl: 'repeat(3, 1fr)' } }}>
@@ -951,6 +1119,13 @@ export const CampaignsPage: React.FC = () => {
                         </Stack>
                         <Stack direction="row" spacing={0.5} alignItems="center">
                           <Chip size="small" label={stageLabel} sx={{ flexShrink: 0, height: 26, borderRadius: '8px', fontWeight: 800, fontSize: '0.7rem', bgcolor: `${color}1f`, color: (t) => (t.palette.mode === 'dark' ? color : (st?.text || color)) }} />
+                          {c.status !== 'ARCHIVED' && (
+                            <Tooltip title="Edit Campaign">
+                              <IconButton size="small" color="primary" onClick={() => handleOpenEditDialog(c)} aria-label="Edit Campaign">
+                                <Edit fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                          )}
                           <Tooltip title="Delete Campaign">
                             <IconButton size="small" color="error" onClick={() => setDeleteCampaignDialog(c)} aria-label="Delete Campaign">
                               <DeleteOutline fontSize="small" />
@@ -959,14 +1134,80 @@ export const CampaignsPage: React.FC = () => {
                         </Stack>
                       </Stack>
 
-                      <Typography color="text.secondary" sx={{ mt: 1.75, fontSize: '0.84rem', lineHeight: 1.55, minHeight: 40, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                      <Typography color="text.secondary" sx={{ mt: 1.75, fontSize: '0.84rem', lineHeight: 1.55, minHeight: 36, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
                         {c.objective ? c.objective.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (x) => x.toUpperCase()) : c.content?.web?.title || c.content?.mobile?.title || 'No objective written yet.'}
                       </Typography>
+
+                      {/* Media preview thumbnail on campaign card */}
+                      {(() => {
+                        const cardImg = c.content?.web?.imageUrl || c.content?.mobile?.imageUrl;
+                        const cardVid = c.content?.web?.videoUrl || c.content?.mobile?.videoUrl;
+                        const cardLink = c.content?.web?.externalUrl || c.content?.mobile?.externalUrl;
+                        if (!cardImg && !cardVid && !cardLink) return null;
+                        return (
+                          <Box sx={{ mt: 1.5 }}>
+                            {cardImg ? (
+                              <Box sx={{ position: 'relative', borderRadius: '12px', overflow: 'hidden', border: '1px solid', borderColor: 'divider', height: 140, bgcolor: 'action.hover' }}>
+                                <Box
+                                  component="img"
+                                  src={cardImg}
+                                  alt={c.name}
+                                  sx={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                                />
+                                {cardVid && (
+                                  <Chip
+                                    size="small"
+                                    icon={<Videocam sx={{ fontSize: 14, color: '#fff !important' }} />}
+                                    label="Video"
+                                    sx={{ position: 'absolute', top: 8, right: 8, bgcolor: 'rgba(0,0,0,0.68)', color: '#fff', fontWeight: 700, fontSize: '0.7rem', height: 24 }}
+                                  />
+                                )}
+                              </Box>
+                            ) : cardVid ? (
+                              <Box sx={{ borderRadius: '12px', overflow: 'hidden', border: '1px solid', borderColor: 'divider', height: 140, bgcolor: '#000' }}>
+                                <Box
+                                  component="video"
+                                  src={cardVid}
+                                  controls
+                                  muted
+                                  playsInline
+                                  sx={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                                />
+                              </Box>
+                            ) : null}
+                            {cardLink && (
+                              <Stack direction="row" spacing={0.5} alignItems="center" sx={{ mt: cardImg || cardVid ? 0.75 : 0 }}>
+                                <LinkIcon sx={{ fontSize: 14, color: 'primary.main', flexShrink: 0 }} />
+                                <Typography
+                                  component="a"
+                                  href={cardLink.startsWith('http') ? cardLink : `https://${cardLink}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  variant="caption"
+                                  noWrap
+                                  sx={{ color: 'primary.main', fontWeight: 600, textDecoration: 'none', '&:hover': { textDecoration: 'underline' } }}
+                                >
+                                  {cardLink}
+                                </Typography>
+                              </Stack>
+                            )}
+                          </Box>
+                        );
+                      })()}
 
                       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mt: 1.5 }}>
                         <Chip size="small" icon={getScopeIcon(c.audienceScope)} label={c.audienceScope ? scopeLabel(c.audienceScope) : 'All users'} sx={{ height: 26, borderRadius: '8px', fontWeight: 600, fontSize: '0.72rem' }} />
                         <Chip size="small" label={c.paradigm === 'DYNAMIC' ? 'Dynamic' : 'Static'} variant="outlined" sx={{ height: 26, borderRadius: '8px', fontWeight: 700, fontSize: '0.72rem' }} />
                         {c.type && <Chip size="small" label={niceType(c.type)} variant="outlined" sx={{ height: 26, borderRadius: '8px', fontWeight: 600, fontSize: '0.72rem' }} />}
+                        {(c.content?.web?.imageUrl || c.content?.mobile?.imageUrl) && (
+                          <Chip size="small" icon={<ImageIcon sx={{ fontSize: 14 }} />} label="Image" variant="outlined" color="primary" sx={{ height: 26, borderRadius: '8px', fontWeight: 600, fontSize: '0.72rem' }} />
+                        )}
+                        {(c.content?.web?.videoUrl || c.content?.mobile?.videoUrl) && (
+                          <Chip size="small" icon={<Videocam sx={{ fontSize: 14 }} />} label="Video" variant="outlined" color="secondary" sx={{ height: 26, borderRadius: '8px', fontWeight: 600, fontSize: '0.72rem' }} />
+                        )}
+                        {(c.content?.web?.externalUrl || c.content?.mobile?.externalUrl) && (
+                          <Chip size="small" icon={<LinkIcon sx={{ fontSize: 14 }} />} label="Link" variant="outlined" color="info" sx={{ height: 26, borderRadius: '8px', fontWeight: 600, fontSize: '0.72rem' }} />
+                        )}
                       </Stack>
 
                       <Box sx={{ mt: 2 }}>
@@ -1099,10 +1340,10 @@ export const CampaignsPage: React.FC = () => {
         )}
       </GlassCard>
 
-      {/* Campaign creation form */}
+      {/* Campaign create / edit dialog */}
       <Dialog
         open={openCreateDialog}
-        onClose={() => setOpenCreateDialog(false)}
+        onClose={handleCloseCampaignDialog}
         maxWidth="lg"
         fullWidth
         PaperProps={{ sx: { borderRadius: '24px', overflow: 'hidden', m: { xs: 1, sm: 3 }, maxHeight: 'calc(100% - 48px)', display: 'flex', flexDirection: 'column' } }}
@@ -1113,14 +1354,18 @@ export const CampaignsPage: React.FC = () => {
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ position: 'relative', width: '100%' }}>
             <Stack direction="row" spacing={2} alignItems="center">
               <Box sx={{ width: 48, height: 48, borderRadius: '15px', bgcolor: 'rgba(255,255,255,.2)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <CampaignIcon />
+                {editingCampaignId ? <Edit /> : <CampaignIcon />}
               </Box>
               <Box>
-                <Typography sx={{ fontWeight: 800, fontSize: '1.35rem', letterSpacing: '-0.01em', lineHeight: 1.3, color: '#fff' }}>Create campaign</Typography>
-                <Typography sx={{ fontSize: '0.85rem', lineHeight: 1.4, opacity: 0.85, color: '#fff' }}>Set the basics, choose who sees it, then write the message.</Typography>
+                <Typography sx={{ fontWeight: 800, fontSize: '1.35rem', letterSpacing: '-0.01em', lineHeight: 1.3, color: '#fff' }}>
+                  {editingCampaignId ? 'Edit campaign' : 'Create campaign'}
+                </Typography>
+                <Typography sx={{ fontSize: '0.85rem', lineHeight: 1.4, opacity: 0.85, color: '#fff' }}>
+                  {editingCampaignId ? 'Update campaign details, priority, audience targeting, or creative message.' : 'Set the basics, choose who sees it, then write the message.'}
+                </Typography>
               </Box>
             </Stack>
-            <IconButton onClick={() => setOpenCreateDialog(false)} sx={{ color: '#fff' }} aria-label="Close"><Close /></IconButton>
+            <IconButton onClick={handleCloseCampaignDialog} sx={{ color: '#fff' }} aria-label="Close"><Close /></IconButton>
           </Stack>
         </Box>
 
@@ -1137,11 +1382,42 @@ export const CampaignsPage: React.FC = () => {
                 <TextField
                   fullWidth required
                   label="Campaign name"
-                  value={newCampaign.name}
+                  value={newCampaign.name || ''}
                   onChange={(e) => setNewCampaign({ ...newCampaign, name: e.target.value })}
                   placeholder="e.g. Summer European Getaways"
-                  sx={{ mb: 2.5 }}
+                  sx={{ mb: 2 }}
                 />
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '2fr 1fr' }, gap: 2, mb: 2.5 }}>
+                  <TextField
+                    select
+                    fullWidth
+                    label="Objective"
+                    value={newCampaign.objective || 'DESTINATION_PROMOTION'}
+                    onChange={(e) => setNewCampaign({ ...newCampaign, objective: e.target.value })}
+                  >
+                    <MenuItem value="DESTINATION_PROMOTION">Destination Promotion</MenuItem>
+                    <MenuItem value="ABANDONED_ITINERARY_RECOVERY">Abandoned Itinerary Recovery</MenuItem>
+                    <MenuItem value="B2B_UPSELL">B2B Upsell</MenuItem>
+                    <MenuItem value="CONVERSION">Conversion</MenuItem>
+                    <MenuItem value="ENGAGEMENT">Engagement</MenuItem>
+                    <MenuItem value="RETENTION">Retention</MenuItem>
+                    {newCampaign.objective &&
+                      !['DESTINATION_PROMOTION', 'ABANDONED_ITINERARY_RECOVERY', 'B2B_UPSELL', 'CONVERSION', 'ENGAGEMENT', 'RETENTION'].includes(newCampaign.objective) && (
+                        <MenuItem value={newCampaign.objective}>{newCampaign.objective.replace(/_/g, ' ')}</MenuItem>
+                      )}
+                  </TextField>
+                  <TextField
+                    type="number"
+                    fullWidth
+                    label="Priority (1–10)"
+                    inputProps={{ min: 1, max: 10 }}
+                    value={newCampaign.priority ?? 8}
+                    onChange={(e) => {
+                      const val = Math.max(1, Math.min(10, Number(e.target.value) || 1));
+                      setNewCampaign({ ...newCampaign, priority: val });
+                    }}
+                  />
+                </Box>
                 <Typography variant="caption" sx={{ fontWeight: 800, letterSpacing: '0.06em', color: 'text.secondary' }}>HOW IS IT SENT?</Typography>
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5, mt: 1 }}>
                   {[
@@ -1536,11 +1812,14 @@ export const CampaignsPage: React.FC = () => {
                 </Grid>
               </Box>
 
-              {/* 3 · Creative */}
+              {/* 3 · Creative, Media & External Link */}
               <Box sx={{ p: 3, borderRadius: '20px', bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider' }}>
                 <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 2.5 }}>
                   <Box sx={{ width: 30, height: 30, borderRadius: '10px', bgcolor: 'primary.main', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: '0.9rem' }}>3</Box>
-                  <Box><Typography sx={{ fontWeight: 800, lineHeight: 1.3 }}>Message</Typography><Typography sx={{ fontSize: '0.78rem', lineHeight: 1.3 }} color="text.secondary">What travelers will see</Typography></Box>
+                  <Box>
+                    <Typography sx={{ fontWeight: 800, lineHeight: 1.3 }}>Message, Media & Link</Typography>
+                    <Typography sx={{ fontSize: '0.78rem', lineHeight: 1.3 }} color="text.secondary">Write the offer, attach an image or video, and add any site or form URL</Typography>
+                  </Box>
                 </Stack>
                 <Stack spacing={2.25}>
                   <TextField
@@ -1548,7 +1827,7 @@ export const CampaignsPage: React.FC = () => {
                     label="Title"
                     placeholder="e.g. Hi {{firstName}}, your {{destination}} trip is waiting!"
                     value={newCampaign.content?.web?.title || ''}
-                    onChange={(e) => setNewCampaign({ ...newCampaign, content: { ...newCampaign.content, web: { ...newCampaign.content?.web!, title: e.target.value } } })}
+                    onChange={(e) => updateWebContent({ title: e.target.value })}
                     helperText="Tip: use {{firstName}} and {{destination}} to personalise for each traveler"
                   />
                   <TextField
@@ -1556,20 +1835,149 @@ export const CampaignsPage: React.FC = () => {
                     label="Subtitle / promotional offer"
                     placeholder="Discover tailored travel deals and save 15% on your booking this week."
                     value={newCampaign.content?.web?.subtitle || ''}
-                    onChange={(e) => setNewCampaign({ ...newCampaign, content: { ...newCampaign.content, web: { ...newCampaign.content?.web!, subtitle: e.target.value } } })}
+                    onChange={(e) => updateWebContent({ subtitle: e.target.value })}
                   />
-                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
+
+                  {/* Image & Video Upload / URL Section */}
+                  <Paper variant="outlined" sx={{ p: 2, borderRadius: '16px', bgcolor: 'background.default' }}>
+                    <Typography variant="caption" sx={{ fontWeight: 800, letterSpacing: '0.06em', color: 'text.secondary', display: 'block', mb: 1.5 }}>
+                      CAMPAIGN MEDIA (IMAGE & VIDEO)
+                    </Typography>
+                    <Stack spacing={2}>
+                      {/* Image Upload */}
+                      <Box>
+                        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} alignItems={{ sm: 'center' }}>
+                          <Button
+                            variant="outlined"
+                            component="label"
+                            startIcon={uploadingMediaType === 'IMAGE' ? <CircularProgress size={16} /> : <ImageIcon />}
+                            disabled={uploadingMediaType !== null}
+                            sx={{ flexShrink: 0, fontWeight: 700, height: 40 }}
+                          >
+                            {uploadingMediaType === 'IMAGE' ? 'Uploading…' : 'Upload Image'}
+                            <input type="file" hidden accept="image/jpeg,image/png,image/webp,image/gif" onChange={(e) => handleMediaFileUpload(e, 'IMAGE')} />
+                          </Button>
+                          <TextField
+                            fullWidth
+                            size="small"
+                            label="Image URL (auto-filled on upload or paste link)"
+                            placeholder="https://..."
+                            value={newCampaign.content?.web?.imageUrl || ''}
+                            onChange={(e) => updateWebContent({ imageUrl: e.target.value })}
+                          />
+                          {newCampaign.content?.web?.imageUrl && (
+                            <Tooltip title="Remove image">
+                              <IconButton size="small" color="error" onClick={() => updateWebContent({ imageUrl: '' })}>
+                                <Close fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                          )}
+                        </Stack>
+                        {newCampaign.content?.web?.imageUrl && (
+                          <Box sx={{ mt: 1.25, borderRadius: '12px', overflow: 'hidden', border: '1px solid', borderColor: 'divider', maxHeight: 160, display: 'inline-block' }}>
+                            <Box component="img" src={newCampaign.content.web.imageUrl} alt="Campaign banner preview" sx={{ display: 'block', maxHeight: 160, maxWidth: '100%', objectFit: 'cover' }} />
+                          </Box>
+                        )}
+                      </Box>
+
+                      {/* Video Upload */}
+                      <Box>
+                        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} alignItems={{ sm: 'center' }}>
+                          <Button
+                            variant="outlined"
+                            color="secondary"
+                            component="label"
+                            startIcon={uploadingMediaType === 'VIDEO' ? <CircularProgress size={16} /> : <Videocam />}
+                            disabled={uploadingMediaType !== null}
+                            sx={{ flexShrink: 0, fontWeight: 700, height: 40 }}
+                          >
+                            {uploadingMediaType === 'VIDEO' ? 'Uploading…' : 'Upload Video'}
+                            <input type="file" hidden accept="video/mp4,video/webm,video/quicktime,video/ogg" onChange={(e) => handleMediaFileUpload(e, 'VIDEO')} />
+                          </Button>
+                          <TextField
+                            fullWidth
+                            size="small"
+                            label="Video URL (MP4/WebM/MOV — auto-filled on upload or paste link)"
+                            placeholder="https://..."
+                            value={newCampaign.content?.web?.videoUrl || ''}
+                            onChange={(e) => updateWebContent({ videoUrl: e.target.value })}
+                          />
+                          {newCampaign.content?.web?.videoUrl && (
+                            <Tooltip title="Remove video">
+                              <IconButton size="small" color="error" onClick={() => updateWebContent({ videoUrl: '' })}>
+                                <Close fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                          )}
+                        </Stack>
+                        {newCampaign.content?.web?.videoUrl && (
+                          <Box sx={{ mt: 1.25, borderRadius: '12px', overflow: 'hidden', border: '1px solid', borderColor: 'divider', maxWidth: 320 }}>
+                            <Box component="video" src={newCampaign.content.web.videoUrl} controls muted playsInline sx={{ display: 'block', width: '100%', maxHeight: 180, bgcolor: '#000' }} />
+                          </Box>
+                        )}
+                      </Box>
+                    </Stack>
+                  </Paper>
+
+                  {/* External Shareable URL (Website / Google Form / Survey / Landing Page) */}
+                  <TextField
+                    fullWidth
+                    label="Shareable Link / External URL (Website, Google Form, Survey, etc.)"
+                    placeholder="https://forms.gle/... or https://your-site.com/promo"
+                    value={newCampaign.content?.web?.externalUrl || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const prevExt = newCampaign.content?.web?.externalUrl || '';
+                      const prevCta = newCampaign.content?.web?.ctaLink || '';
+                      const shouldSyncCta = !prevCta || prevCta === '/itinerary/create' || prevCta === prevExt;
+                      updateWebContent(shouldSyncCta ? { externalUrl: val, ctaLink: val || '/itinerary/create' } : { externalUrl: val });
+                    }}
+                    helperText="Paste any external site, Google Form, Typeform, or booking page URL to share in this campaign"
+                    InputProps={{
+                      startAdornment: (
+                        <InputAdornment position="start">
+                          <LinkIcon fontSize="small" color="primary" />
+                        </InputAdornment>
+                      ),
+                      endAdornment: newCampaign.content?.web?.externalUrl?.trim() ? (
+                        <InputAdornment position="end">
+                          <Tooltip title="Open link in new tab">
+                            <IconButton
+                              size="small"
+                              component="a"
+                              href={newCampaign.content.web.externalUrl.startsWith('http') ? newCampaign.content.web.externalUrl : `https://${newCampaign.content.web.externalUrl}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <OpenInNew fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                        </InputAdornment>
+                      ) : undefined,
+                    }}
+                  />
+
+                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr' }, gap: 2 }}>
                     <TextField
                       fullWidth
                       label="Button text"
-                      value={newCampaign.content?.web?.ctaText || 'Explore Deals'}
-                      onChange={(e) => setNewCampaign({ ...newCampaign, content: { ...newCampaign.content, web: { ...newCampaign.content?.web!, ctaText: e.target.value } } })}
+                      value={newCampaign.content?.web?.ctaText ?? ''}
+                      placeholder="Explore Deals"
+                      onChange={(e) => updateWebContent({ ctaText: e.target.value })}
                     />
                     <TextField
                       fullWidth
-                      label="Button link"
-                      value={newCampaign.content?.web?.ctaLink || '/itinerary/create'}
-                      onChange={(e) => setNewCampaign({ ...newCampaign, content: { ...newCampaign.content, web: { ...newCampaign.content?.web!, ctaLink: e.target.value } } })}
+                      label="Button link (URL or app route)"
+                      value={newCampaign.content?.web?.ctaLink ?? ''}
+                      placeholder="https://... or /itinerary/create"
+                      onChange={(e) => updateWebContent({ ctaLink: e.target.value })}
+                    />
+                    <TextField
+                      fullWidth
+                      label="Coupon code (optional)"
+                      value={newCampaign.content?.web?.couponCode ?? ''}
+                      placeholder="e.g. EUROPE15"
+                      onChange={(e) => updateWebContent({ couponCode: e.target.value })}
                     />
                   </Box>
                 </Stack>
@@ -1606,9 +2014,15 @@ export const CampaignsPage: React.FC = () => {
                   </Box>
                   <Box sx={{ p: 2 }}>
                     <Box sx={{ borderRadius: '16px', overflow: 'hidden', boxShadow: '0 14px 30px -14px rgba(0,0,0,.35)' }}>
-                      <Box sx={{ position: 'relative', height: 92, background: 'linear-gradient(135deg, #8B5CF6, #6366F1)' }}>
-                        <TravelHeroArt sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%', opacity: 0.9 }} />
-                      </Box>
+                      {newCampaign.content?.web?.videoUrl ? (
+                        <Box component="video" src={newCampaign.content.web.videoUrl} controls muted playsInline sx={{ display: 'block', width: '100%', height: 150, objectFit: 'cover', bgcolor: '#000' }} />
+                      ) : newCampaign.content?.web?.imageUrl ? (
+                        <Box component="img" src={newCampaign.content.web.imageUrl} alt="Campaign preview" sx={{ display: 'block', width: '100%', height: 140, objectFit: 'cover' }} />
+                      ) : (
+                        <Box sx={{ position: 'relative', height: 92, background: 'linear-gradient(135deg, #8B5CF6, #6366F1)' }}>
+                          <TravelHeroArt sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%', opacity: 0.9 }} />
+                        </Box>
+                      )}
                       <Box sx={{ p: 2, bgcolor: 'background.default' }}>
                         <Typography sx={{ fontWeight: 800, fontSize: '1rem', lineHeight: 1.3, wordBreak: 'break-word' }}>
                           {(newCampaign.content?.web?.title || 'Your campaign title appears here').replace(/{{\s*firstName\s*}}/g, 'Alex').replace(/{{\s*destination\s*}}/g, 'Tokyo')}
@@ -1619,6 +2033,14 @@ export const CampaignsPage: React.FC = () => {
                         <Box sx={{ mt: 1.75, display: 'inline-block', px: 2.25, py: 0.9, borderRadius: '10px', color: '#fff', fontWeight: 700, fontSize: '0.85rem', background: 'linear-gradient(135deg, #8B5CF6, #7C3AED)' }}>
                           {newCampaign.content?.web?.ctaText || 'Explore Deals'}
                         </Box>
+                        {(newCampaign.content?.web?.externalUrl || (newCampaign.content?.web?.ctaLink && newCampaign.content.web.ctaLink.startsWith('http'))) && (
+                          <Stack direction="row" spacing={0.5} alignItems="center" sx={{ mt: 1.25 }}>
+                            <LinkIcon sx={{ fontSize: 14, color: 'primary.main', flexShrink: 0 }} />
+                            <Typography variant="caption" color="primary.main" noWrap sx={{ fontWeight: 600 }}>
+                              {newCampaign.content?.web?.externalUrl || newCampaign.content?.web?.ctaLink}
+                            </Typography>
+                          </Stack>
+                        )}
                       </Box>
                     </Box>
                     <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.5 }}>
@@ -1632,11 +2054,17 @@ export const CampaignsPage: React.FC = () => {
         </DialogContent>
 
         <DialogActions sx={{ px: 3.5, py: 2, flexShrink: 0, bgcolor: 'background.paper', borderTop: '1px solid', borderColor: 'divider', justifyContent: 'space-between' }}>
-          <Typography variant="caption" color="text.secondary">{newCampaign.name?.trim() ? 'Saved as a draft — you can submit it for approval afterwards.' : 'Give your campaign a name to save it.'}</Typography>
+          <Typography variant="caption" color="text.secondary">
+            {uploadingMediaType
+              ? `Uploading ${uploadingMediaType.toLowerCase()}… please wait before saving.`
+              : editingCampaignId
+                ? 'Changes are saved directly to this campaign without changing its lifecycle status.'
+                : (newCampaign.name?.trim() ? 'Saved as a draft — you can submit it for approval afterwards.' : 'Give your campaign a name to save it.')}
+          </Typography>
           <Stack direction="row" spacing={1.5}>
-            <Button onClick={() => setOpenCreateDialog(false)} sx={{ fontWeight: 700 }}>Cancel</Button>
-            <Button variant="contained" size="large" onClick={handleCreateCampaign} disabled={!newCampaign.name?.trim()} sx={{ px: 3.5, fontWeight: 800 }}>
-              Save campaign draft
+            <Button onClick={handleCloseCampaignDialog} disabled={savingCampaign || uploadingMediaType !== null} sx={{ fontWeight: 700 }}>Cancel</Button>
+            <Button variant="contained" size="large" onClick={handleSaveCampaign} disabled={!newCampaign.name?.trim() || savingCampaign || uploadingMediaType !== null} sx={{ px: 3.5, fontWeight: 800 }}>
+              {savingCampaign ? 'Saving…' : (editingCampaignId ? 'Save changes' : 'Save campaign draft')}
             </Button>
           </Stack>
         </DialogActions>

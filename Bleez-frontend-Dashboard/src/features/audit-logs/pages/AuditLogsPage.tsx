@@ -3,15 +3,11 @@ import {
   Avatar,
   Box,
   Button,
+  Checkbox,
   Drawer,
   keyframes,
   Chip,
   CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  Divider,
   FormControl,
   IconButton,
   InputAdornment,
@@ -38,12 +34,16 @@ import HistoryIcon from '@mui/icons-material/History';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import AdminPanelSettingsIcon from '@mui/icons-material/AdminPanelSettings';
 import VisibilityIcon from '@mui/icons-material/Visibility';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import DeleteForeverIcon from '@mui/icons-material/DeleteForever';
 import FilterAltOffIcon from '@mui/icons-material/FilterAltOff';
 import CloseIcon from '@mui/icons-material/Close';
 import { useSnackbar } from 'notistack';
 import { GlassCard } from '@/components/GlassCard';
 import { PageHeader } from '@/components/PageHeader';
 import { EmptyState } from '@/components/EmptyState';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { DangerConfirmDialog } from '@/components/DangerConfirmDialog';
 import { apiClient } from '@/services/apiClient';
 
 interface AuditLogEntry {
@@ -100,8 +100,13 @@ export const AuditLogsPage: React.FC = () => {
   const [page, setPage] = useState<number>(0);
   const [rowsPerPage, setRowsPerPage] = useState<number>(25);
 
-  // Modal Inspector
+  // Modal Inspector & Deletion states
   const [selectedLog, setSelectedLog] = useState<AuditLogEntry | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [deleteTarget, setDeleteTarget] = useState<AuditLogEntry | null>(null);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState<boolean>(false);
+  const [purgeAllOpen, setPurgeAllOpen] = useState<boolean>(false);
+  const [deleting, setDeleting] = useState<boolean>(false);
 
   // Fetch overview metrics
   const fetchOverview = useCallback(async () => {
@@ -202,6 +207,79 @@ export const AuditLogsPage: React.FC = () => {
     setSeverityFilter('ALL');
     setStatusFilter('ALL');
     setPage(0);
+    setSelectedIds([]);
+  };
+
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [page, rowsPerPage, search, moduleFilter, severityFilter, statusFilter]);
+
+  const toggleSelectRow = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const allOnPageSelected = logs.length > 0 && logs.every((l) => selectedIds.includes(l.id));
+  const someOnPageSelected = logs.some((l) => selectedIds.includes(l.id)) && !allOnPageSelected;
+
+  const toggleSelectAllOnPage = () => {
+    if (allOnPageSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(logs.map((l) => l.id));
+    }
+  };
+
+  const handleDeleteSingle = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await apiClient.delete(`/admin/audit-logs/${deleteTarget.id}`);
+      enqueueSnackbar('Audit event deleted permanently', { variant: 'success' });
+      if (selectedLog?.id === deleteTarget.id) setSelectedLog(null);
+      setSelectedIds((prev) => prev.filter((id) => id !== deleteTarget.id));
+      setDeleteTarget(null);
+      await Promise.all([fetchOverview(), fetchLogs()]);
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to delete audit event', { variant: 'error' });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0) return;
+    setDeleting(true);
+    try {
+      const res = await apiClient.post('/admin/audit-logs/bulk-delete', { ids: selectedIds });
+      const count = res.data?.deleted_count ?? selectedIds.length;
+      enqueueSnackbar(`${count} audit event(s) deleted permanently`, { variant: 'success' });
+      if (selectedLog && selectedIds.includes(selectedLog.id)) setSelectedLog(null);
+      setSelectedIds([]);
+      setBulkDeleteOpen(false);
+      await Promise.all([fetchOverview(), fetchLogs()]);
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to delete selected events', { variant: 'error' });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handlePurgeAll = async () => {
+    setDeleting(true);
+    try {
+      const res = await apiClient.delete('/admin/audit-logs/all');
+      const count = res.data?.deleted_count ?? 0;
+      enqueueSnackbar(`Purged ${count} audit event(s) permanently`, { variant: 'success' });
+      setSelectedLog(null);
+      setSelectedIds([]);
+      setPurgeAllOpen(false);
+      setPage(0);
+      await Promise.all([fetchOverview(), fetchLogs()]);
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to purge audit logs', { variant: 'error' });
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const hasActiveFilters = Boolean(
@@ -285,6 +363,9 @@ export const AuditLogsPage: React.FC = () => {
             <Button variant="contained" startIcon={loading ? <CircularProgress size={16} color="inherit" /> : <RefreshIcon />} onClick={() => { fetchOverview(); fetchLogs(); }} disabled={loading} sx={{ fontWeight: 700 }}>
               Refresh
             </Button>
+            <Button variant="contained" color="error" startIcon={<DeleteForeverIcon />} onClick={() => setPurgeAllOpen(true)} disabled={loading || totalCount === 0} sx={{ fontWeight: 700 }}>
+              Purge All
+            </Button>
           </Stack>
         }
       />
@@ -362,6 +443,19 @@ export const AuditLogsPage: React.FC = () => {
             </Select>
           </FormControl>
           {hasActiveFilters && <Button startIcon={<FilterAltOffIcon />} onClick={resetFilters} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>Clear</Button>}
+          {selectedIds.length > 0 && (
+            <Button
+              variant="contained"
+              color="error"
+              size="small"
+              startIcon={<DeleteOutlineIcon />}
+              onClick={() => setBulkDeleteOpen(true)}
+              disabled={deleting}
+              sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}
+            >
+              Delete Selected ({selectedIds.length})
+            </Button>
+          )}
         </Stack>
 
         {logs.length === 0 && !loading ? (
@@ -371,9 +465,18 @@ export const AuditLogsPage: React.FC = () => {
         ) : (
           <>
             <Box sx={{ overflowX: 'auto' }}>
-              <Table size="medium" sx={{ minWidth: 960, '& td, & th': { px: 1.5 } }}>
+              <Table size="medium" sx={{ minWidth: 980, '& td, & th': { px: 1.5 } }}>
                 <TableHead>
                   <TableRow>
+                    <TableCell padding="checkbox">
+                      <Checkbox
+                        size="small"
+                        checked={allOnPageSelected}
+                        indeterminate={someOnPageSelected}
+                        onChange={toggleSelectAllOnPage}
+                        inputProps={{ 'aria-label': 'select all audit logs on page' }}
+                      />
+                    </TableCell>
                     {['When', 'Actor', 'Module', 'Action', 'Target', 'IP address', 'Severity', 'Status', ''].map((h) => (
                       <TableCell key={h} sx={{ fontWeight: 800, fontSize: '0.72rem', letterSpacing: 0.5, textTransform: 'uppercase', color: 'text.secondary', whiteSpace: 'nowrap' }}>{h}</TableCell>
                     ))}
@@ -381,13 +484,21 @@ export const AuditLogsPage: React.FC = () => {
                 </TableHead>
                 <TableBody>
                   {logs.map((log) => {
-                    const email = log.actorEmail || log.actor_email || 'admin@bleez.ai';
-                    const role = log.actorRole || log.actor_role || 'ADMIN';
+                    const email = log.actorEmail || log.actor_email || 'system';
+                    const role = log.actorRole || log.actor_role || 'SYSTEM';
                     const mc = getModuleBadgeColor(log.module);
                     const sc = getSeverityBadgeColor(log.severity);
                     const ok = okStatus(log.status);
+                    const isChecked = selectedIds.includes(log.id);
                     return (
-                      <TableRow key={log.id} hover onClick={() => setSelectedLog(log)} sx={{ cursor: 'pointer', '& td': { py: 1.25 } }}>
+                      <TableRow key={log.id} hover selected={isChecked} onClick={() => setSelectedLog(log)} sx={{ cursor: 'pointer', '& td': { py: 1.25 } }}>
+                        <TableCell padding="checkbox" onClick={(e) => e.stopPropagation()}>
+                          <Checkbox
+                            size="small"
+                            checked={isChecked}
+                            onChange={() => toggleSelectRow(log.id)}
+                          />
+                        </TableCell>
                         <TableCell sx={{ whiteSpace: 'nowrap' }}><Typography sx={{ ...cellText, fontWeight: 600 }}>{log.timestamp ? new Date(log.timestamp).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '—'}</Typography><Typography color="text.secondary" sx={{ fontSize: '0.72rem', lineHeight: 1.3 }}>{log.timestamp ? new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}</Typography></TableCell>
                         <TableCell>
                           <Stack direction="row" spacing={1.25} alignItems="center" sx={{ minWidth: 170 }}>
@@ -410,8 +521,17 @@ export const AuditLogsPage: React.FC = () => {
                         <TableCell><Typography sx={{ ...cellText, fontFamily: 'monospace' }}>{log.ipAddress || log.ip_address || '—'}</Typography></TableCell>
                         <TableCell><Chip size="small" label={log.severity || 'INFO'} sx={pill(sc)} /></TableCell>
                         <TableCell><Chip size="small" label={log.status} sx={pill(ok ? { bg: 'rgba(22,163,74,.14)', color: '#16A34A' } : { bg: 'rgba(239,68,68,.14)', color: '#EF4444' })} /></TableCell>
-                        <TableCell align="right">
-                          <Tooltip title="Inspect"><IconButton size="small" onClick={(e) => { e.stopPropagation(); setSelectedLog(log); }}><VisibilityIcon fontSize="small" /></IconButton></Tooltip>
+                        <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                          <Tooltip title="Inspect">
+                            <IconButton size="small" onClick={(e) => { e.stopPropagation(); setSelectedLog(log); }}>
+                              <VisibilityIcon fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                          <Tooltip title="Delete Event">
+                            <IconButton size="small" color="error" onClick={(e) => { e.stopPropagation(); setDeleteTarget(log); }}>
+                              <DeleteOutlineIcon fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
                         </TableCell>
                       </TableRow>
                     );
@@ -460,8 +580,8 @@ export const AuditLogsPage: React.FC = () => {
                   <Stack direction="row" spacing={1.5} alignItems="center">
                     <Avatar sx={{ bgcolor: 'primary.main', fontWeight: 800 }}>{initials(selectedLog.actorEmail || selectedLog.actor_email)}</Avatar>
                     <Box sx={{ minWidth: 0 }}>
-                      <Typography noWrap sx={{ fontWeight: 800 }}>{selectedLog.actorEmail || selectedLog.actor_email || 'admin@bleez.ai'}</Typography>
-                      <Typography color="text.secondary" variant="body2">{selectedLog.actorRole || selectedLog.actor_role || 'ADMIN'}</Typography>
+                      <Typography noWrap sx={{ fontWeight: 800 }}>{selectedLog.actorEmail || selectedLog.actor_email || 'system'}</Typography>
+                      <Typography color="text.secondary" variant="body2">{selectedLog.actorRole || selectedLog.actor_role || 'SYSTEM'}</Typography>
                     </Box>
                   </Stack>
                   <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: '1fr 1fr' }}>
@@ -477,12 +597,52 @@ export const AuditLogsPage: React.FC = () => {
                       {JSON.stringify(selectedLog.metadata || {}, null, 2)}
                     </Box>
                   </Box>
+                  <Button
+                    variant="outlined"
+                    color="error"
+                    startIcon={<DeleteOutlineIcon />}
+                    onClick={() => setDeleteTarget(selectedLog)}
+                    sx={{ fontWeight: 700 }}
+                  >
+                    Delete This Event Permanently
+                  </Button>
                 </Stack>
               </Box>
             </Box>
           );
         })()}
       </Drawer>
+
+      {/* Single Delete Confirm */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Audit Event?"
+        message={deleteTarget ? `Permanently delete "${deleteTarget.action}"? It will not reappear on refresh.` : ''}
+        confirmText="Delete Permanently"
+        onConfirm={handleDeleteSingle}
+        onClose={() => setDeleteTarget(null)}
+      />
+
+      {/* Bulk Delete Confirm */}
+      <ConfirmDialog
+        open={bulkDeleteOpen}
+        title={`Delete ${selectedIds.length} Selected Event(s)?`}
+        message={`Are you sure you want to permanently delete ${selectedIds.length} selected audit log event(s)? They will not reappear on refresh.`}
+        confirmText={`Delete ${selectedIds.length} Event(s)`}
+        onConfirm={handleBulkDelete}
+        onClose={() => setBulkDeleteOpen(false)}
+      />
+
+      {/* Purge All Danger Confirm */}
+      <DangerConfirmDialog
+        open={purgeAllOpen}
+        title="Purge All Audit Logs?"
+        message={`Are you sure you want to permanently delete all ${totalCount.toLocaleString()} audit log events? They will not reappear on refresh or restart.`}
+        expectedWord="DELETE"
+        confirmText="Purge All Audit Logs"
+        onConfirm={handlePurgeAll}
+        onClose={() => setPurgeAllOpen(false)}
+      />
     </Box>
   );
 };

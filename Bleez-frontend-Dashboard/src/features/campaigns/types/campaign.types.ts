@@ -14,8 +14,11 @@ export interface PlatformContent {
   subtitle?: string;
   description?: string;
   imageUrl?: string;
+  videoUrl?: string;
+  mediaType?: 'IMAGE' | 'VIDEO' | 'BOTH' | 'NONE';
   ctaText?: string;
   ctaLink?: string;
+  externalUrl?: string;
   couponCode?: string;
 }
 

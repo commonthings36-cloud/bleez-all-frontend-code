@@ -61,7 +61,9 @@ export const WebHeroCampaignWidget: React.FC = () => {
           variant="contained"
           size="large"
           endIcon={<ArrowForward />}
-          href={webContent.ctaLink || '/itinerary/create'}
+          href={webContent.externalUrl || webContent.ctaLink || '/itinerary/create'}
+          target={(webContent.externalUrl || webContent.ctaLink || '').startsWith('http') ? '_blank' : undefined}
+          rel={(webContent.externalUrl || webContent.ctaLink || '').startsWith('http') ? 'noopener noreferrer' : undefined}
           sx={{
             bgcolor: '#ffffff',
             color: '#1e3a8a',

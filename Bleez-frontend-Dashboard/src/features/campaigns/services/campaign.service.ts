@@ -11,6 +11,59 @@ import {
   CampaignOverviewResponse,
 } from '../types/campaign.types';
 
+const normalizePlatformContent = (pc: any) => {
+  if (!pc) return undefined;
+  return {
+    ...pc,
+    placement: pc.placement ?? 'HOME_HERO',
+    title: pc.title ?? '',
+    subtitle: pc.subtitle ?? '',
+    description: pc.description ?? '',
+    imageUrl: pc.imageUrl ?? pc.image_url ?? '',
+    videoUrl: pc.videoUrl ?? pc.video_url ?? '',
+    mediaType: pc.mediaType ?? pc.media_type,
+    ctaText: pc.ctaText ?? pc.cta_text ?? '',
+    ctaLink: pc.ctaLink ?? pc.cta_link ?? '',
+    externalUrl: pc.externalUrl ?? pc.external_url ?? '',
+    couponCode: pc.couponCode ?? pc.coupon_code ?? '',
+  };
+};
+
+const normalizeCampaign = (c: any): Campaign => {
+  const rawM = c.metrics || {};
+  const metrics: CampaignMetrics = {
+    targetCount: Number(rawM.targetCount ?? rawM.target_count ?? 0),
+    queuedCount: Number(rawM.queuedCount ?? rawM.queued_count ?? 0),
+    deliveredCount: Number(rawM.deliveredCount ?? rawM.delivered_count ?? rawM.impressionCount ?? rawM.impression_count ?? 0),
+    impressionCount: Number(rawM.impressionCount ?? rawM.impression_count ?? 0),
+    clickCount: Number(rawM.clickCount ?? rawM.click_count ?? 0),
+    conversionCount: Number(rawM.conversionCount ?? rawM.conversion_count ?? 0),
+    attributedRevenue: Number(rawM.attributedRevenue ?? rawM.attributed_revenue ?? 0),
+  };
+  const content = c.content
+    ? {
+        ...c.content,
+        web: normalizePlatformContent(c.content.web),
+        mobile: normalizePlatformContent(c.content.mobile),
+        b2bPortal: normalizePlatformContent(c.content.b2bPortal ?? c.content.b2b_portal),
+      }
+    : undefined;
+  return {
+    ...c,
+    audienceScope: c.audienceScope ?? c.audience_scope,
+    targetUserId: c.targetUserId ?? c.target_user_id,
+    targetUserIds: c.targetUserIds ?? c.target_user_ids,
+    targetCorporateAccountId: c.targetCorporateAccountId ?? c.target_corporate_account_id,
+    audienceRule: c.audienceRule ?? c.audience_rule,
+    creatorUserId: c.creatorUserId ?? c.creator_user_id,
+    creatorUserRole: c.creatorUserRole ?? c.creator_user_role,
+    createdAt: c.createdAt ?? c.created_at,
+    updatedAt: c.updatedAt ?? c.updated_at,
+    content,
+    metrics,
+  };
+};
+
 export const campaignService = {
   // Command Center Overview
   async getCampaignOverview(): Promise<CampaignOverviewResponse> {
@@ -22,22 +75,7 @@ export const campaignService = {
   async getAllCampaigns(): Promise<Campaign[]> {
     const response = await apiClient.get<any[]>('/admin/campaigns');
     const data = Array.isArray(response.data) ? response.data : [];
-    return data.map((c: any) => {
-      const rawM = c.metrics || {};
-      const metrics: CampaignMetrics = {
-        targetCount: Number(rawM.targetCount ?? rawM.target_count ?? 0),
-        queuedCount: Number(rawM.queuedCount ?? rawM.queued_count ?? 0),
-        deliveredCount: Number(rawM.deliveredCount ?? rawM.delivered_count ?? rawM.impressionCount ?? rawM.impression_count ?? 0),
-        impressionCount: Number(rawM.impressionCount ?? rawM.impression_count ?? 0),
-        clickCount: Number(rawM.clickCount ?? rawM.click_count ?? 0),
-        conversionCount: Number(rawM.conversionCount ?? rawM.conversion_count ?? 0),
-        attributedRevenue: Number(rawM.attributedRevenue ?? rawM.attributed_revenue ?? 0),
-      };
-      return {
-        ...c,
-        metrics,
-      };
-    });
+    return data.map(normalizeCampaign);
   },
 
   async searchUsers(query: string = ''): Promise<UserSearchResult[]> {
@@ -54,29 +92,33 @@ export const campaignService = {
 
   async getCampaignById(id: string): Promise<Campaign> {
     const response = await apiClient.get<any>(`/admin/campaigns/${id}`);
-    const c = response.data;
-    if (c) {
-      const rawM = c.metrics || {};
-      c.metrics = {
-        targetCount: Number(rawM.targetCount ?? rawM.target_count ?? 0),
-        queuedCount: Number(rawM.queuedCount ?? rawM.queued_count ?? 0),
-        deliveredCount: Number(rawM.deliveredCount ?? rawM.delivered_count ?? rawM.impressionCount ?? rawM.impression_count ?? 0),
-        impressionCount: Number(rawM.impressionCount ?? rawM.impression_count ?? 0),
-        clickCount: Number(rawM.clickCount ?? rawM.click_count ?? 0),
-        conversionCount: Number(rawM.conversionCount ?? rawM.conversion_count ?? 0),
-        attributedRevenue: Number(rawM.attributedRevenue ?? rawM.attributed_revenue ?? 0),
-      };
-    }
-    return c;
+    return response.data ? normalizeCampaign(response.data) : response.data;
   },
 
   async createCampaign(campaign: Partial<Campaign>): Promise<Campaign> {
-    const response = await apiClient.post<Campaign>('/admin/campaigns', campaign);
-    return response.data;
+    const response = await apiClient.post<any>('/admin/campaigns', campaign);
+    return response.data ? normalizeCampaign(response.data) : response.data;
   },
 
   async updateCampaign(id: string, campaign: Partial<Campaign>): Promise<Campaign> {
-    const response = await apiClient.put<Campaign>(`/admin/campaigns/${id}`, campaign);
+    const response = await apiClient.put<any>(`/admin/campaigns/${id}`, campaign);
+    return response.data ? normalizeCampaign(response.data) : response.data;
+  },
+
+  async uploadCampaignMedia(file: File): Promise<{
+    url: string;
+    key?: string;
+    mediaType: 'IMAGE' | 'VIDEO';
+    contentType: string;
+    fileName: string;
+    size: number;
+    storage?: string;
+  }> {
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await apiClient.post('/admin/campaigns/media/upload', formData, {
+      timeout: 120000,
+    });
     return response.data;
   },
 
