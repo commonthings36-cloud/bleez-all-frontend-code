@@ -19,6 +19,10 @@ import UndoIcon from '@mui/icons-material/Undo';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import MessageOutlinedIcon from '@mui/icons-material/MessageOutlined';
+import LocalOfferOutlinedIcon from '@mui/icons-material/LocalOfferOutlined';
+import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+import TouchAppOutlinedIcon from '@mui/icons-material/TouchAppOutlined';
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
 
@@ -29,9 +33,11 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DangerConfirmDialog } from '@/components/DangerConfirmDialog';
 import { apiClient } from '@/services/apiClient';
 import { adminNotificationService, AdminNotificationItem } from '../services/adminNotification.service';
+import { promotionalOfferService, PromotionalOfferItem } from '../services/promotionalOffer.service';
 import { SendNotificationModal } from '../components/SendNotificationModal';
+import { ShareOfferModal } from '../components/ShareOfferModal';
 
-type Kind = 'IN_APP' | 'CAMPAIGN' | 'SMTP_SOS' | 'ADVISORY';
+type Kind = 'IN_APP' | 'OFFER' | 'CAMPAIGN' | 'SMTP_SOS' | 'ADVISORY';
 type Filter = 'ALL' | Kind;
 
 interface Dispatch {
@@ -42,6 +48,7 @@ interface Dispatch {
   message?: string;
   recipients: number;
   readCount?: number;
+  clickCount?: number;
   acknowledgedCount?: number;
   displayMode?: string;
   contacts: any[];
@@ -49,10 +56,12 @@ interface Dispatch {
   createdAt?: string | null;
   status?: string;
   rawAdminNotif?: AdminNotificationItem;
+  rawOffer?: PromotionalOfferItem;
 }
 
 const KIND: Record<Kind, { label: string; color: string; grad: string; icon: React.ReactElement }> = {
   IN_APP: { label: 'In-App Message', color: '#0EA5E9', grad: 'linear-gradient(135deg,#0EA5E9,#6366F1)', icon: <MessageOutlinedIcon /> },
+  OFFER: { label: 'Offer', color: '#10B981', grad: 'linear-gradient(135deg,#10B981,#0D9488)', icon: <LocalOfferOutlinedIcon /> },
   CAMPAIGN: { label: 'Campaign', color: '#7C3AED', grad: 'linear-gradient(135deg,#7C3AED,#6366F1)', icon: <CampaignIcon /> },
   SMTP_SOS: { label: 'Emergency SOS', color: '#EF4444', grad: 'linear-gradient(135deg,#EF4444,#F97316)', icon: <MarkEmailReadIcon /> },
   ADVISORY: { label: 'Travel advisory', color: '#F59E0B', grad: 'linear-gradient(135deg,#F59E0B,#FBBF24)', icon: <WarningAmberIcon /> },
@@ -91,12 +100,16 @@ export const NotificationsPage: React.FC = () => {
   const [deleteDialogItem, setDeleteDialogItem] = useState<Dispatch | null>(null);
   const [clearAllOpen, setClearAllOpen] = useState(false);
   const [sendModalOpen, setSendModalOpen] = useState(false);
+  const [offerModalOpen, setOfferModalOpen] = useState(false);
+  const [editingOffer, setEditingOffer] = useState<PromotionalOfferItem | null>(null);
 
   const handleDeleteItem = async () => {
     if (!deleteDialogItem) return;
     try {
       if (deleteDialogItem.kind === 'IN_APP') {
         await adminNotificationService.delete(deleteDialogItem.id);
+      } else if (deleteDialogItem.kind === 'OFFER') {
+        await promotionalOfferService.delete(deleteDialogItem.id);
       } else if (deleteDialogItem.kind === 'SMTP_SOS') {
         await apiClient.delete(`/emergency/panic-events/${deleteDialogItem.id}`);
       } else {
@@ -107,6 +120,26 @@ export const NotificationsPage: React.FC = () => {
       setDeleteDialogItem(null);
     } catch (e: any) {
       enqueueSnackbar(e?.response?.data?.message || 'Failed to delete dispatch log', { variant: 'error' });
+    }
+  };
+
+  const handleRecallOffer = async (id: string) => {
+    try {
+      await promotionalOfferService.recall(id);
+      enqueueSnackbar('Offer recalled from users’ devices.', { variant: 'info' });
+      load();
+    } catch (e: any) {
+      enqueueSnackbar(e?.response?.data?.error || 'Failed to recall offer', { variant: 'error' });
+    }
+  };
+
+  const handlePublishOfferNow = async (id: string) => {
+    try {
+      const pub = await promotionalOfferService.publishNow(id);
+      enqueueSnackbar(`Offer published to ${pub.deliveredCount} traveler(s).`, { variant: 'success' });
+      load();
+    } catch (e: any) {
+      enqueueSnackbar(e?.response?.data?.error || 'Failed to publish offer', { variant: 'error' });
     }
   };
 
@@ -154,15 +187,27 @@ export const NotificationsPage: React.FC = () => {
     return parts.length ? parts.join(' · ') : 'Filtered segment';
   };
 
+  const formatOfferTargetSummary = (o: PromotionalOfferItem) => {
+    if (o.targetType === 'ALL') return 'All travelers';
+    if (o.targetType === 'USERS') return `${o.targetUserIds?.length || 0} specific user(s)`;
+    const parts: string[] = [];
+    if (o.segmentFilters?.tripDestinations?.length) parts.push(`Trip to: ${o.segmentFilters.tripDestinations.join(', ')}`);
+    if (o.segmentFilters?.countries?.length) parts.push(`Country: ${o.segmentFilters.countries.join(', ')}`);
+    if (o.segmentFilters?.currentLocations?.length) parts.push(`Located in: ${o.segmentFilters.currentLocations.join(', ')}`);
+    if (o.segmentFilters?.subscriptionPlans?.length) parts.push(`Plan: ${o.segmentFilters.subscriptionPlans.join(', ')}`);
+    return parts.length ? parts.join(' · ') : 'Filtered segment';
+  };
+
   const load = useCallback(() => {
     setLoading(true);
     Promise.allSettled([
       adminNotificationService.list(),
+      promotionalOfferService.list(),
       apiClient.get('/emergency/panic-events'),
       apiClient.get('/alerts/all'),
       apiClient.get('/admin/campaigns'),
     ])
-      .then(([inAppRes, panicRes, alertsRes, campaignsRes]) => {
+      .then(([inAppRes, offersRes, panicRes, alertsRes, campaignsRes]) => {
         const inApp: Dispatch[] =
           inAppRes.status === 'fulfilled' && Array.isArray(inAppRes.value)
             ? inAppRes.value.map((n) => ({
@@ -180,6 +225,25 @@ export const NotificationsPage: React.FC = () => {
                 createdAt: n.sentAt || n.scheduledAt || n.createdAt,
                 status: n.status,
                 rawAdminNotif: n,
+              }))
+            : [];
+
+        const offers: Dispatch[] =
+          offersRes.status === 'fulfilled' && Array.isArray(offersRes.value)
+            ? offersRes.value.map((o) => ({
+                id: o.id,
+                kind: 'OFFER' as Kind,
+                title: o.title,
+                subtitle: [o.discountBadge, o.partnerName, o.destination, o.offerType.replace(/_/g, ' ')].filter(Boolean).join(' · '),
+                message: o.description,
+                recipients: o.status === 'ACTIVE' || o.status === 'EXPIRED' ? o.deliveredCount : o.targetCount,
+                readCount: o.readCount,
+                clickCount: o.clickCount,
+                contacts: [],
+                location: formatOfferTargetSummary(o),
+                createdAt: o.publishedAt || o.createdAt,
+                status: o.status,
+                rawOffer: o,
               }))
             : [];
 
@@ -230,7 +294,7 @@ export const NotificationsPage: React.FC = () => {
             : [];
 
         setItems(
-          [...inApp, ...sos, ...campaigns, ...advisories].sort(
+          [...inApp, ...offers, ...sos, ...campaigns, ...advisories].sort(
             (a, b) => (b.createdAt ? new Date(b.createdAt).getTime() : 0) - (a.createdAt ? new Date(a.createdAt).getTime() : 0)
           )
         );
@@ -241,11 +305,12 @@ export const NotificationsPage: React.FC = () => {
   useEffect(() => { load(); }, [load]);
 
   const count = (k: Kind) => items.filter((i) => i.kind === k).length;
-  const delivered = items.filter((i) => i.kind === 'CAMPAIGN' || i.kind === 'IN_APP').reduce((n, i) => n + i.recipients, 0);
+  const delivered = items.filter((i) => i.kind === 'CAMPAIGN' || i.kind === 'IN_APP' || i.kind === 'OFFER').reduce((n, i) => n + i.recipients, 0);
 
   const kpis = [
     { label: 'All notifications', value: items.length, color: '#6366F1', icon: <NotificationsActiveIcon />, f: 'ALL' as Filter },
     { label: 'In-App Messages', value: count('IN_APP'), color: KIND.IN_APP.color, icon: KIND.IN_APP.icon, f: 'IN_APP' as Filter },
+    { label: 'Offers', value: count('OFFER'), color: KIND.OFFER.color, icon: KIND.OFFER.icon, f: 'OFFER' as Filter },
     { label: 'Campaigns', value: count('CAMPAIGN'), color: KIND.CAMPAIGN.color, icon: KIND.CAMPAIGN.icon, f: 'CAMPAIGN' as Filter },
     { label: 'Emergency SOS', value: count('SMTP_SOS'), color: KIND.SMTP_SOS.color, icon: KIND.SMTP_SOS.icon, f: 'SMTP_SOS' as Filter },
     { label: 'Advisories', value: count('ADVISORY'), color: KIND.ADVISORY.color, icon: KIND.ADVISORY.icon, f: 'ADVISORY' as Filter },
@@ -266,10 +331,18 @@ export const NotificationsPage: React.FC = () => {
     <Box>
       <PageHeader
         title="Notification Center"
-        subtitle="Send targeted in-app messages, view campaign broadcasts, emergency SOS dispatches and travel advisories."
+        subtitle="Send targeted in-app messages, share time-bound offers & packages, and monitor campaigns, SOS & advisories."
         breadcrumbs={[{ label: 'Notification Center' }]}
         action={
-          <Stack direction="row" spacing={1.5}>
+          <Stack direction="row" spacing={1.25} flexWrap="wrap" useFlexGap>
+            <Button
+              variant="contained"
+              startIcon={<LocalOfferOutlinedIcon />}
+              onClick={() => { setEditingOffer(null); setOfferModalOpen(true); }}
+              sx={{ fontWeight: 700, background: 'linear-gradient(135deg,#10B981,#0D9488)' }}
+            >
+              Share Offer
+            </Button>
             <Button
               variant="contained"
               startIcon={<SendIcon />}
@@ -285,7 +358,7 @@ export const NotificationsPage: React.FC = () => {
         }
       />
 
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(5, 1fr)' }, gap: 2, mb: 3 }}>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(3, 1fr)', lg: 'repeat(6, 1fr)' }, gap: 2, mb: 3 }}>
         {kpis.map((k, i) => {
           const on = filter === k.f && k.f !== 'ALL';
           return (
@@ -321,6 +394,7 @@ export const NotificationsPage: React.FC = () => {
           <ToggleButtonGroup size="small" exclusive value={filter} onChange={(_e: React.MouseEvent<HTMLElement>, v: Filter | null) => v && setFilter(v)} color="primary">
             <ToggleButton value="ALL" sx={{ px: 2, fontWeight: 700 }}>All</ToggleButton>
             <ToggleButton value="IN_APP" sx={{ px: 2, fontWeight: 700 }}>In-App</ToggleButton>
+            <ToggleButton value="OFFER" sx={{ px: 2, fontWeight: 700 }}>Offers</ToggleButton>
             <ToggleButton value="CAMPAIGN" sx={{ px: 2, fontWeight: 700 }}>Campaigns</ToggleButton>
             <ToggleButton value="SMTP_SOS" sx={{ px: 2, fontWeight: 700 }}>SOS</ToggleButton>
             <ToggleButton value="ADVISORY" sx={{ px: 2, fontWeight: 700 }}>Advisories</ToggleButton>
@@ -334,7 +408,182 @@ export const NotificationsPage: React.FC = () => {
         {loading && items.length === 0 ? (
           <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}><CircularProgress /></Box>
         ) : shown.length === 0 ? (
-          <EmptyState title="Nothing here yet" description={items.length ? 'No notification matches the current filter.' : 'Campaign broadcasts, SOS dispatches and advisories will stream here.'} />
+          <EmptyState
+            title={filter === 'OFFER' ? 'No offers created yet' : 'Nothing here yet'}
+            description={
+              filter === 'OFFER'
+                ? 'Click "Share Offer" to publish partner hotel tie-ups, discounts, or travel packages with an auto-expiry timeline.'
+                : items.length
+                ? 'No notification matches the current filter.'
+                : 'Campaign broadcasts, offers, SOS dispatches and advisories will stream here.'
+            }
+          />
+        ) : filter === 'OFFER' ? (
+          /* Campaign-style 3-column Offer Card Grid */
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, 1fr)', xl: 'repeat(3, 1fr)' }, gap: 2.5 }}>
+            {shown.map((item) => {
+              const o = item.rawOffer;
+              if (!o) return null;
+              const statusColor =
+                o.status === 'ACTIVE'
+                  ? '#10B981'
+                  : o.status === 'SCHEDULED'
+                  ? '#0EA5E9'
+                  : o.status === 'EXPIRED'
+                  ? '#64748B'
+                  : o.status === 'RECALLED'
+                  ? '#EF4444'
+                  : '#F59E0B';
+
+              return (
+                <Box
+                  key={o.id}
+                  sx={{
+                    borderRadius: '18px',
+                    border: '1px solid',
+                    borderColor: 'divider',
+                    overflow: 'hidden',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    bgcolor: 'background.paper',
+                    transition: 'all .2s',
+                    '&:hover': { transform: 'translateY(-3px)', boxShadow: '0 14px 32px rgba(15,23,42,0.09)', borderColor: '#10B981' },
+                  }}
+                >
+                  {/* Card Banner */}
+                  <Box
+                    sx={{
+                      height: 120,
+                      position: 'relative',
+                      background: o.imageUrl ? undefined : 'linear-gradient(135deg, #10B981 0%, #0D9488 60%, #0EA5E9 100%)',
+                      p: 1.5,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'flex-start',
+                    }}
+                  >
+                    {o.imageUrl && (
+                      <Box component="img" src={o.imageUrl} alt={o.title} sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
+                    )}
+                    <Stack direction="row" spacing={0.75} sx={{ position: 'relative', zIndex: 1 }}>
+                      {o.discountBadge && (
+                        <Chip size="small" label={o.discountBadge} sx={{ bgcolor: '#10B981', color: '#fff', fontWeight: 800, fontSize: '0.72rem' }} />
+                      )}
+                      {o.destination && (
+                        <Chip size="small" label={o.destination} sx={{ bgcolor: 'rgba(15,23,42,0.72)', color: '#fff', fontWeight: 700, fontSize: '0.7rem' }} />
+                      )}
+                    </Stack>
+                    <Chip
+                      size="small"
+                      label={o.status}
+                      sx={{ position: 'relative', zIndex: 1, bgcolor: `${statusColor}`, color: '#fff', fontWeight: 800, fontSize: '0.68rem' }}
+                    />
+                  </Box>
+
+                  {/* Card Body */}
+                  <Box sx={{ p: 2, flexGrow: 1, display: 'flex', flexDirection: 'column' }}>
+                    <Stack direction="row" justifyContent="space-between" alignItems="flex-start" spacing={1}>
+                      <Box sx={{ minWidth: 0 }}>
+                        {o.partnerName && (
+                          <Typography variant="caption" sx={{ color: '#059669', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                            {o.partnerName}
+                          </Typography>
+                        )}
+                        <Typography sx={{ fontWeight: 800, fontSize: '1.02rem', lineHeight: 1.3 }}>{o.title}</Typography>
+                      </Box>
+                      <Stack direction="row" spacing={0.25} sx={{ flexShrink: 0 }}>
+                        <Tooltip title="Edit Offer">
+                          <IconButton size="small" color="primary" onClick={() => { setEditingOffer(o); setOfferModalOpen(true); }}>
+                            <EditOutlinedIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                        {(o.status === 'DRAFT' || o.status === 'SCHEDULED') && (
+                          <Tooltip title="Publish Now">
+                            <IconButton size="small" color="success" onClick={() => handlePublishOfferNow(o.id)}>
+                              <PlayArrowIcon fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                        )}
+                        {o.status === 'ACTIVE' && (
+                          <Tooltip title="Recall from Users' Devices">
+                            <IconButton size="small" color="warning" onClick={() => handleRecallOffer(o.id)}>
+                              <UndoIcon fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                        )}
+                        <Tooltip title="Delete Offer">
+                          <IconButton size="small" color="error" onClick={() => setDeleteDialogItem(item)}>
+                            <DeleteOutlineIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      </Stack>
+                    </Stack>
+
+                    <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                      {o.description}
+                    </Typography>
+
+                    {o.packageHighlights.length > 0 && (
+                      <Stack spacing={0.4} sx={{ mt: 1.25 }}>
+                        {o.packageHighlights.slice(0, 3).map((h, idx) => (
+                          <Stack key={idx} direction="row" spacing={0.6} alignItems="center">
+                            <CheckCircleOutlineIcon sx={{ fontSize: 14, color: '#10B981' }} />
+                            <Typography variant="caption" sx={{ fontWeight: 600 }}>{h}</Typography>
+                          </Stack>
+                        ))}
+                      </Stack>
+                    )}
+
+                    <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap sx={{ mt: 1.25 }}>
+                      <Chip size="small" variant="outlined" label={o.offerType.replace(/_/g, ' ')} sx={{ fontSize: '0.68rem', fontWeight: 700 }} />
+                      {o.promoCode && (
+                        <Chip size="small" label={`CODE: ${o.promoCode.toUpperCase()}`} sx={{ fontSize: '0.68rem', fontWeight: 800, fontFamily: 'monospace', bgcolor: 'rgba(16,185,129,0.12)', color: '#059669' }} />
+                      )}
+                    </Stack>
+
+                    <Box sx={{ flexGrow: 1 }} />
+
+                    {/* Target & Validity Timeline */}
+                    <Stack spacing={0.5} sx={{ mt: 1.5, pt: 1.25, borderTop: '1px solid', borderColor: 'divider', color: 'text.secondary' }}>
+                      <Stack direction="row" spacing={0.5} alignItems="center">
+                        <PlaceOutlinedIcon sx={{ fontSize: 14 }} />
+                        <Typography variant="caption" noWrap sx={{ fontWeight: 600 }}>{item.location}</Typography>
+                      </Stack>
+                      {o.validUntil && (
+                        <Stack direction="row" spacing={0.5} alignItems="center">
+                          <ScheduleIcon sx={{ fontSize: 14 }} />
+                          <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                            Auto-expires: {new Date(o.validUntil).toLocaleString()}
+                          </Typography>
+                        </Stack>
+                      )}
+                    </Stack>
+
+                    {/* Metrics Footer */}
+                    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 1, mt: 1.5, pt: 1.25, borderTop: '1px solid', borderColor: 'divider', textAlign: 'center' }}>
+                      <Box>
+                        <Typography sx={{ fontWeight: 800, fontSize: '0.95rem' }}>{(o.status === 'ACTIVE' || o.status === 'EXPIRED' ? o.deliveredCount : o.targetCount).toLocaleString()}</Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.66rem', fontWeight: 700 }}>
+                          {o.status === 'ACTIVE' || o.status === 'EXPIRED' ? 'DELIVERED' : 'TARGET'}
+                        </Typography>
+                      </Box>
+                      <Box>
+                        <Typography sx={{ fontWeight: 800, fontSize: '0.95rem' }}>{o.readCount.toLocaleString()}</Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.66rem', fontWeight: 700 }}>READ</Typography>
+                      </Box>
+                      <Box>
+                        <Stack direction="row" justifyContent="center" alignItems="center" spacing={0.25}>
+                          <TouchAppOutlinedIcon sx={{ fontSize: 14, color: '#10B981' }} />
+                          <Typography sx={{ fontWeight: 800, fontSize: '0.95rem', color: '#059669' }}>{o.clickCount.toLocaleString()}</Typography>
+                        </Stack>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.66rem', fontWeight: 700 }}>CLICKS</Typography>
+                      </Box>
+                    </Box>
+                  </Box>
+                </Box>
+              );
+            })}
+          </Box>
         ) : (
           <Stack spacing={3}>
             {groups.map(([day, list]) => (
@@ -444,6 +693,14 @@ export const NotificationsPage: React.FC = () => {
         open={sendModalOpen}
         onClose={() => setSendModalOpen(false)}
         onSent={load}
+      />
+
+      {/* Create / Edit Offer Modal */}
+      <ShareOfferModal
+        open={offerModalOpen}
+        editingOffer={editingOffer}
+        onClose={() => { setOfferModalOpen(false); setEditingOffer(null); }}
+        onSaved={load}
       />
 
       {/* Delete Single Confirm */}
